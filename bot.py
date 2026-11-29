@@ -11,6 +11,9 @@ BOT_TOKEN = "7927071708:AAGZS1WfeoqG3ydoV3zs_qyAGFmdt0TZ0GM"
 ACCOUNTS_FILE = "dmapay_accounts.json"
 PREFS_FILE = "dmapay_prefs.json"
 
+BASE_URL = "https://dmapp.wiki"
+BUY_URL = "https://dmapp.wiki/#/buy"
+
 last_sync_ts = 0
 running_tasks = {}
 
@@ -84,12 +87,34 @@ def save_user_pref(user_id: int, phone: str, target_amt: str, selected_upi: dict
     recent_ranges.insert(0, target_amt)
     recent_ranges = recent_ranges[:4]
 
-    all_prefs[uid_str] = {
-        "phone": phone,
-        "target_amt": target_amt,
-        "selected_upi": selected_upi,
-        "recent_ranges": recent_ranges
-    }
+    user_p["phone"] = phone
+    user_p["target_amt"] = target_amt
+    user_p["selected_upi"] = selected_upi
+    user_p["recent_ranges"] = recent_ranges
+
+    all_prefs[uid_str] = user_p
+    save_json(PREFS_FILE, all_prefs)
+
+
+def save_default_limit_pref(user_id: int, default_amt: str = None, default_upi: dict = None):
+    all_prefs = load_json(PREFS_FILE, {})
+    uid_str = str(user_id)
+    user_p = all_prefs.get(uid_str, {})
+
+    if default_amt is not None:
+        user_p["default_amt"] = default_amt
+        user_p["target_amt"] = default_amt
+        recent_ranges = user_p.get("recent_ranges", [])
+        if default_amt in recent_ranges:
+            recent_ranges.remove(default_amt)
+        recent_ranges.insert(0, default_amt)
+        user_p["recent_ranges"] = recent_ranges[:4]
+
+    if default_upi is not None:
+        user_p["default_upi"] = default_upi
+        user_p["selected_upi"] = default_upi
+
+    all_prefs[uid_str] = user_p
     save_json(PREFS_FILE, all_prefs)
 
 
@@ -170,14 +195,14 @@ async def fetch_active_upis(session_data: dict):
             )
             page = await ctx.new_page()
             if session_data:
-                await page.goto("https://web.dmapay.vip", wait_until="commit", timeout=20000)
+                await page.goto(BASE_URL, wait_until="commit", timeout=20000)
                 await asyncio.sleep(0.8)
                 await page.evaluate(
                     r"""(data) => { for (let k in data) { localStorage.setItem(k, data[k]); } }""",
                     session_data
                 )
 
-            await page.goto("https://web.dmapay.vip/#/kycpartner", wait_until="domcontentloaded", timeout=20000)
+            await page.goto(f"{BASE_URL}/#/kycpartner", wait_until="domcontentloaded", timeout=20000)
             await asyncio.sleep(2.5)
 
             active_list = await page.evaluate(r"""
@@ -231,6 +256,46 @@ async def fetch_active_upis(session_data: dict):
     return active_list
 
 
+def build_start_menu(user_id: int):
+    accounts = get_user_accounts(user_id)
+    prefs = get_user_prefs(user_id)
+
+    buttons = []
+    last_phone = prefs.get("phone") or (list(accounts.keys())[0] if accounts else None)
+    def_amt = prefs.get("default_amt") or prefs.get("target_amt") or "1000"
+    def_upi = prefs.get("default_upi") or prefs.get("selected_upi") or {
+        "wallet": "Mobikwik", "upi": "", "label": "Mobikwik", "mode": "mobikwik"
+    }
+
+    if last_phone and last_phone in accounts:
+        w_name = def_upi.get("wallet") or def_upi.get("mode", "Mobikwik").capitalize()
+        mode_str = def_upi.get("mode", "mobikwik")
+        buttons.append([
+            InlineKeyboardButton(
+                f"⚡ Direct Start: ₹{def_amt} | {w_name}",
+                callback_data=f"repeat_{last_phone}_{def_amt}_{mode_str}"
+            )
+        ])
+
+    for phone in accounts.keys():
+        buttons.append([InlineKeyboardButton(f"📱 {phone}", callback_data=f"setup_{phone}")])
+
+    w_label = def_upi.get("wallet") or def_upi.get("mode", "Mobikwik").capitalize()
+    buttons.append([
+        InlineKeyboardButton(
+            f"⚙️ Default Limit: ₹{def_amt} ({w_label})",
+            callback_data="open_def_limit"
+        )
+    ])
+    buttons.append([InlineKeyboardButton("➕ Add Account / Sync", callback_data="add_acc")])
+
+    txt = (
+        f"🤖 **DMAPay Auto-Buy**\n"
+        f"🎯 **Default Limit:** `₹{def_amt}` | 💳 `{w_label}`"
+    )
+    return txt, InlineKeyboardMarkup(buttons)
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type in ["group", "supergroup"]:
         return
@@ -240,38 +305,101 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await poll_bookmark_sync(context)
     context.user_data.clear()
-    accounts = get_user_accounts(user.id)
-    prefs = get_user_prefs(user.id)
+    txt, markup = build_start_menu(user.id)
 
-    buttons = []
-
-    last_phone = prefs.get("phone")
-    last_amt = prefs.get("target_amt")
-    last_upi = prefs.get("selected_upi")
-    if last_phone and last_amt and last_upi and last_phone in accounts:
-        w_name = last_upi.get("wallet") or last_upi.get("mode", "UPI").capitalize()
-        mode_str = last_upi.get("mode", "mobikwik")
-        buttons.append([
-            InlineKeyboardButton(
-                f"⚡ Direct Start: ₹{last_amt} | {w_name}",
-                callback_data=f"repeat_{last_phone}_{last_amt}_{mode_str}"
-            )
-        ])
-
-    for phone in accounts.keys():
-        buttons.append([InlineKeyboardButton(f"📱 {phone}", callback_data=f"setup_{phone}")])
-    buttons.append([InlineKeyboardButton("➕ Add Account / Sync", callback_data="add_acc")])
-
-    txt = "🤖 **DMAPay Auto-Buy**\n\nAccount select karein ya Direct Start dabayein:"
     if update.callback_query:
-        await update.callback_query.edit_message_text(txt, reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
+        await update.callback_query.edit_message_text(txt, reply_markup=markup, parse_mode="Markdown")
     else:
         await update.message.reply_text(
             txt,
-            reply_markup=InlineKeyboardMarkup(buttons),
+            reply_markup=markup,
             parse_mode="Markdown",
             disable_notification=True
         )
+
+
+def build_default_limit_menu(user_id: int):
+    prefs = get_user_prefs(user_id)
+    cur_amt = prefs.get("default_amt") or prefs.get("target_amt") or "1000"
+    cur_upi = prefs.get("default_upi") or prefs.get("selected_upi") or {"wallet": "Mobikwik", "mode": "mobikwik"}
+    cur_mode = cur_upi.get("mode", "mobikwik")
+
+    presets = ["500", "800", "1000", "1500", "2000", "2500", "3000", "5000"]
+    buttons = []
+    row = []
+    for p in presets:
+        prefix = "✅ " if cur_amt == p else ""
+        row.append(InlineKeyboardButton(f"{prefix}₹{p}", callback_data=f"setdefamt_{p}"))
+        if len(row) == 4:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    buttons.append([InlineKeyboardButton("✏️ Custom Limit / Range (Type)", callback_data="custom_def_amt")])
+
+    mbk_prefix = "✅ " if cur_mode == "mobikwik" else "💳 "
+    amz_prefix = "✅ " if cur_mode == "amazon" else "💳 "
+    buttons.append([
+        InlineKeyboardButton(f"{mbk_prefix}Mobikwik", callback_data="setdefupi_mobikwik"),
+        InlineKeyboardButton(f"{amz_prefix}Amazon", callback_data="setdefupi_amazon")
+    ])
+    buttons.append([InlineKeyboardButton("🔙 Back", callback_data="back_start")])
+
+    txt = (
+        f"⚙️ **Default Limit & Wallet Settings**\n\n"
+        f"💰 **Current Default Limit:** `₹{cur_amt}`\n"
+        f"💳 **Default Wallet:** `{cur_mode.capitalize()}`\n\n"
+        f"👇 Niche se Default Limit ya Wallet change karein:"
+    )
+    return txt, InlineKeyboardMarkup(buttons)
+
+
+async def limit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type in ["group", "supergroup"]:
+        return
+    txt, markup = build_default_limit_menu(update.effective_user.id)
+    await update.message.reply_text(txt, reply_markup=markup, parse_mode="Markdown", disable_notification=True)
+
+
+async def open_def_limit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    txt, markup = build_default_limit_menu(update.effective_user.id)
+    await query.edit_message_text(txt, reply_markup=markup, parse_mode="Markdown")
+
+
+async def set_def_amt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    amt = query.data.replace("setdefamt_", "")
+    save_default_limit_pref(update.effective_user.id, default_amt=amt)
+    await query.answer(f"✅ Default Limit ₹{amt} set ho gaya!")
+    txt, markup = build_default_limit_menu(update.effective_user.id)
+    await query.edit_message_text(txt, reply_markup=markup, parse_mode="Markdown")
+
+
+async def set_def_upi_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    mode = query.data.replace("setdefupi_", "")
+    upi_obj = {"wallet": mode.capitalize(), "upi": "", "label": mode.capitalize(), "mode": mode}
+    save_default_limit_pref(update.effective_user.id, default_upi=upi_obj)
+    await query.answer(f"✅ Default Wallet {mode.capitalize()} set ho gaya!")
+    txt, markup = build_default_limit_menu(update.effective_user.id)
+    await query.edit_message_text(txt, reply_markup=markup, parse_mode="Markdown")
+
+
+async def custom_def_amt_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    context.user_data['state'] = 'WAIT_DEFAULT_LIMIT'
+    await query.edit_message_text(
+        "✏️ **Naya Default Limit ya Range bhejein** (jaise `1000`, `2000` ya `800-1200`):",
+        parse_mode="Markdown"
+    )
+
+
+async def back_start_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await start_cmd(update, context)
 
 
 async def stop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -299,7 +427,8 @@ async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     prefs = get_user_prefs(update.effective_user.id)
     recent_ranges = prefs.get("recent_ranges", [])
-    last_upi = prefs.get("selected_upi")
+    def_amt = prefs.get("default_amt") or prefs.get("target_amt")
+    def_upi = prefs.get("default_upi") or prefs.get("selected_upi")
 
     buttons = []
     if recent_ranges:
@@ -312,15 +441,17 @@ async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if row:
             buttons.append(row)
 
-    if prefs.get("target_amt") and last_upi:
-        w_name = last_upi.get("wallet") or last_upi.get("mode", "UPI").capitalize()
-        mode_str = last_upi.get("mode", "mobikwik")
+    if def_amt and def_upi:
+        w_name = def_upi.get("wallet") or def_upi.get("mode", "UPI").capitalize()
+        mode_str = def_upi.get("mode", "mobikwik")
         buttons.append([
             InlineKeyboardButton(
-                f"⚡ Direct: ₹{prefs['target_amt']} ({w_name})",
-                callback_data=f"repeat_{phone}_{prefs['target_amt']}_{mode_str}"
+                f"⚡ Direct: ₹{def_amt} ({w_name})",
+                callback_data=f"repeat_{phone}_{def_amt}_{mode_str}"
             )
         ])
+
+    buttons.append([InlineKeyboardButton("⚙️ Change Default Limit", callback_data="open_def_limit")])
 
     await query.edit_message_text(
         "Set Range",
@@ -393,6 +524,26 @@ async def handle_all_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = str(update.effective_chat.id)
     state = context.user_data.get('state', '')
 
+    if state == 'WAIT_DEFAULT_LIMIT':
+        clean_amt = text.replace("₹", "").replace(" ", "")
+        if not re.match(r'^\d+(-\d+)?$', clean_amt):
+            await update.message.reply_text(
+                "❌ Sahi Default Limit ya Range bhejein (jaise `2000` ya `800-1200`):",
+                parse_mode="Markdown",
+                disable_notification=True
+            )
+            return
+        context.user_data['state'] = ''
+        save_default_limit_pref(update.effective_user.id, default_amt=clean_amt)
+        txt, markup = build_start_menu(update.effective_user.id)
+        await update.message.reply_text(
+            f"✅ **Default Limit `₹{clean_amt}` save ho gaya!**\n\n{txt}",
+            reply_markup=markup,
+            parse_mode="Markdown",
+            disable_notification=True
+        )
+        return
+
     if (text.isdigit() and len(text) == 10) or state == 'WAIT_PHONE':
         if not text.isdigit() or len(text) != 10:
             await update.message.reply_text(
@@ -413,7 +564,7 @@ async def handle_all_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = (
             f"✅ **Number `{text}` Registered!**\n\n"
             f"🔖 **Bookmark Code:**\n\n`{bm}`\n\n"
-            f"📌 web.dmapay.vip par login karke bookmark run karein."
+            f"📌 {BASE_URL} par login karke bookmark run karein."
         )
         await update.message.reply_text(
             msg,
@@ -465,11 +616,11 @@ async def payment_choice_callback(update: Update, context: ContextTypes.DEFAULT_
     selected_upi = active_upis[idx_int] if idx_int < len(active_upis) else active_upis[0]
 
     save_user_pref(chat_id, phone, target_amt, selected_upi)
+    save_default_limit_pref(chat_id, default_amt=target_amt, default_upi=selected_upi)
 
     accounts = get_user_accounts(chat_id)
     session_data = accounts.get(phone, {})
 
-    # Menu message ko turant edit karke temporary starting message bana do (live photo aate hi ye delete ho jayega)
     status_msg = await query.edit_message_text(
         f"⏳ **Starting Auto-Buy (`₹{target_amt}` | `{selected_upi['label']}`)...**",
         parse_mode="Markdown"
@@ -509,7 +660,7 @@ async def repeat_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
     context.user_data['active_phone'] = phone
     prefs = get_user_prefs(chat_id)
-    saved_upi = prefs.get("selected_upi", {})
+    saved_upi = prefs.get("default_upi") or prefs.get("selected_upi") or {}
 
     if saved_upi and saved_upi.get("mode") == mode:
         selected_upi = saved_upi
@@ -524,9 +675,6 @@ async def repeat_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
     save_user_pref(chat_id, phone, target_amt, selected_upi)
     session_data = accounts.get(phone, {})
 
-    # SMOOTH CHAT FIX:
-    # 1. Agar Bank Details photo ke niche 'Repeat Order' dabaya hai, toh uska button hata do
-    # 2. Agar '/start' ya 'Set Range' me 'Direct Start: ₹2000' dabaya hai, toh wo menu message turant delete kar do!
     if query.message and query.message.photo:
         try:
             await query.edit_message_reply_markup(reply_markup=None)
@@ -914,7 +1062,6 @@ async def stop_and_send_bank_details(
     await check_and_click_success_ok(page)
     await asyncio.sleep(0.4)
 
-    # Clean up temporary starting text and live scan screenshot so chat stays super clean
     await safe_delete_msg(context.bot, chat_id, temp_status_id)
     await safe_delete_msg(context.bot, chat_id, scan_photo_id)
 
@@ -927,6 +1074,12 @@ async def stop_and_send_bank_details(
             InlineKeyboardButton(
                 f"🔄 Repeat Order (₹{target_amt} | {w_name})",
                 callback_data=f"repeat_{phone}_{target_amt}_{mode_str}"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "⚙️ Change Default Limit",
+                callback_data="open_def_limit"
             )
         ]
     ])
@@ -1032,14 +1185,14 @@ async def run_scanner_loop(chat_id, phone, session_data, target_amt, selected_up
             page = await browser_context.new_page()
 
             if session_data:
-                await page.goto("https://web.dmapay.vip", wait_until="commit", timeout=20000)
+                await page.goto(BASE_URL, wait_until="commit", timeout=20000)
                 await asyncio.sleep(0.8)
                 await page.evaluate(
                     r"""(data) => { for (let k in data) { localStorage.setItem(k, data[k]); } }""",
                     session_data
                 )
 
-            await page.goto("https://web.dmapay.vip/#/buy", wait_until="domcontentloaded", timeout=20000)
+            await page.goto(BUY_URL, wait_until="domcontentloaded", timeout=20000)
             await asyncio.sleep(2.5)
 
             await set_min_max_via_keypad(page, min_val, max_val)
@@ -1095,12 +1248,10 @@ async def run_scanner_loop(chat_id, phone, session_data, target_amt, selected_up
                         await asyncio.sleep(0.6)
                         continue
 
-                    # Remove temporary starting text message if still visible
                     if temp_status_msg_id:
                         await safe_delete_msg(context.bot, chat_id, temp_status_msg_id)
                         temp_status_msg_id = None
 
-                    # SCREENSHOT 1: Buy Clicked (SILENT)
                     try:
                         shot_buy = await page.screenshot()
                         await context.bot.send_photo(
@@ -1153,7 +1304,6 @@ async def run_scanner_loop(chat_id, phone, session_data, target_amt, selected_up
                     )
                     break
 
-                # LIVE SCREENSHOT EDIT (SILENT)
                 if scan_count % 3 == 1 or scan_count == 1:
                     try:
                         current_shot = await page.screenshot()
@@ -1176,7 +1326,6 @@ async def run_scanner_loop(chat_id, phone, session_data, target_amt, selected_up
                                 disable_notification=True
                             )
                             last_photo_msg_id = sent_msg.message_id
-                            # Delete the temporary 'Starting Auto-Buy...' text message once live screenshot is active
                             if temp_status_msg_id:
                                 await safe_delete_msg(context.bot, chat_id, temp_status_msg_id)
                                 temp_status_msg_id = None
@@ -1231,8 +1380,14 @@ def main():
     app = Application.builder().token(BOT_TOKEN).post_init(post_init_setup).build()
 
     app.add_handler(CommandHandler("start", start_cmd, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("limit", limit_cmd, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("stop", stop_cmd, filters=filters.ChatType.PRIVATE))
     app.add_handler(CallbackQueryHandler(add_acc_callback, pattern="^add_acc$"))
+    app.add_handler(CallbackQueryHandler(open_def_limit_callback, pattern="^open_def_limit$"))
+    app.add_handler(CallbackQueryHandler(set_def_amt_callback, pattern="^setdefamt_"))
+    app.add_handler(CallbackQueryHandler(set_def_upi_callback, pattern="^setdefupi_"))
+    app.add_handler(CallbackQueryHandler(custom_def_amt_callback, pattern="^custom_def_amt$"))
+    app.add_handler(CallbackQueryHandler(back_start_callback, pattern="^back_start$"))
     app.add_handler(CallbackQueryHandler(setup_callback, pattern="^setup_"))
     app.add_handler(CallbackQueryHandler(quick_range_callback, pattern="^qrange_"))
     app.add_handler(CallbackQueryHandler(payment_choice_callback, pattern="^pay_"))
