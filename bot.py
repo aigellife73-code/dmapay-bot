@@ -7,7 +7,7 @@ from telegram.ext import (
 )
 from playwright.async_api import async_playwright
 
-BOT_TOKEN = "7927071708:AAGZS1WfeoqG3ydoV3zs_qyAGFmdt0TZ0GM"
+BOT_TOKEN = "9292824934:AAHWilIDOLPiYL3LDwo8aWrW52vYnSwBt8E"
 ACCOUNTS_FILE = "dmapay_accounts.json"
 PREFS_FILE = "dmapay_prefs.json"
 
